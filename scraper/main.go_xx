@@ -1,0 +1,137 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+
+	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
+	tmtypes "github.com/cometbft/cometbft/types"
+	"github.com/cosmos/cosmos-sdk/client"
+	//	"github.com/cosmos/cosmos-sdk/codec"
+	sdkcodec "github.com/cosmos/cosmos-sdk/codec"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	//	cosmosCodecTypes "github.com/cosmos/cosmos-sdk/codec/types"
+	//	"github.com/cosmos/cosmos-sdk/std"
+	//	"github.com/cosmos/cosmos-sdk/types/tx"
+	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
+	"github.com/neutron-org/neutron/v6/app"
+	//tx "github.com/cosmos/cosmos-sdk/x/auth/tx"
+	//	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	//	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	//	disttypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
+	//	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
+)
+
+const init_websocket = `{ "jsonrpc": "2.0", "method": "subscribe", "params": ["tm.event='NewBlock'"], "id": 1 }`
+
+func setupTxConfig() client.TxConfig {
+	interfaceRegistry := codectypes.NewInterfaceRegistry()
+	app.ModuleBasics.RegisterInterfaces(interfaceRegistry)
+	return authtx.NewTxConfig(sdkcodec.NewProtoCodec(interfaceRegistry), authtx.DefaultSignModes)
+}
+func main() {
+	flag.Parse()
+	log.SetFlags(0)
+	/*
+	   	_initClientCtx := client.Context{}.
+	   //		WithCodec(encodingConfig.Codec).
+	   //		WithInterfaceRegistry(encodingConfig.InterfaceRegistry).
+	   //		WithTxConfig(encodingConfig.TxConfig).
+	   //		WithLegacyAmino(encodingConfig.Amino).
+	   		WithInput(os.Stdin).
+	   		WithAccountRetriever(types.AccountRetriever{}).
+	   //		WithHomeDir(simapp.DefaultNodeHome).
+	   		WithViper("") // In simapp, we don't use any prefix for env variables.
+	*/
+	/*
+		interfaceRegistry := cosmosCodecTypes.NewInterfaceRegistry()
+		std.RegisterLegacyAminoCodec(codec.NewLegacyAmino())
+
+		std.RegisterInterfaces(interfaceRegistry)
+		tx.RegisterInterfaces(interfaceRegistry)
+		authtypes.RegisterInterfaces(interfaceRegistry)
+		disttypes.RegisterInterfaces(interfaceRegistry)
+		banktypes.RegisterInterfaces(interfaceRegistry)
+		stakingtypes.RegisterInterfaces(interfaceRegistry)
+		authtx.NewTxConfig(sdkcodec.NewProtoCodec(interfaceRegistry), authtx.DefaultSignModes)
+		codec.NewProtoCodec(interfaceRegistry)
+	*/
+	ir := codectypes.NewInterfaceRegistry()
+	app.ModuleBasics.RegisterInterfaces(ir)
+	txConfig := authtx.NewTxConfig(sdkcodec.NewProtoCodec(ir), authtx.DefaultSignModes)
+	interrupt := make(chan os.Signal, 1)
+	signal.Notify(interrupt, os.Interrupt)
+
+	c, err := rpchttp.New("tcp://localhost:26657", "/websocket")
+
+	if err != nil {
+		log.Fatal("rpchttp:", err)
+	}
+	if err := c.Start(); err != nil {
+		log.Fatal("start:", err)
+	}
+
+	defer c.Stop() //nolint:errcheck // ignore stop error
+
+	query := fmt.Sprintf("tm.event='NewBlock' ") //AND tx.hash='50827B494ABB36F0DF9FB5FB195E1259D155642A3DF7D66D704A5D6AD0A3F1C6'")
+
+	const subscriber = "subscriber"
+	eventCh, err := c.Subscribe(context.Background(), subscriber, query)
+	if err != nil {
+		log.Fatal("Subscribe:", err)
+	}
+	defer c.UnsubscribeAll(context.Background(), subscriber) //nolint:errcheck // ignore unsubscribe error
+	// Create the transaction config using the auth/tx module
+	println("Waiting for events...")
+	//txConfig := setupTxConfig()
+
+	for {
+		select {
+		case evt := <-eventCh:
+			if txe, ok := evt.Data.(tmtypes.EventDataTx); ok {
+
+				println(txe.String())
+			} else {
+				if blk, ok := evt.Data.(tmtypes.EventDataNewBlock); ok {
+					println(blk.Block.ChainID, blk.Block.Height)
+
+					/*		for index, res := range blk.ResultFinalizeBlock.TxResults {
+								println(index, res.Code)
+							}
+
+					*/
+
+					for index, txRaw := range blk.Block.Txs {
+						t, err := txConfig.TxDecoder()(txRaw)
+						//var t tx.Tx
+						//var t tx.TxRaw
+						//err := marshaler.Unmarshal(txRaw, &t)
+
+						if err != nil {
+							log.Fatal("MarshalJSON:", err)
+						}
+
+						//	var b tx.TxBody
+						//		err = b.Unmarshal(t.GetBodyBytes())
+						if err != nil {
+							log.Fatal("MarshalJSON - TxBody:", err)
+						}
+
+						for index_msg, msg := range t.GetMsgs() {
+							fmt.Printf("TX%d - %d-%s\n", index, index_msg, msg.String())
+						}
+					}
+
+				} else {
+					println("not a new block event:")
+				}
+
+			}
+
+		}
+	}
+}
