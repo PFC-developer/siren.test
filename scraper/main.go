@@ -7,20 +7,18 @@ import (
 	"os"
 	"os/signal"
 
+	"github.com/DataDog/zstd"
+	abci "github.com/cometbft/cometbft/abci/types"
 	rpchttp "github.com/cometbft/cometbft/rpc/client/http"
 	tmtypes "github.com/cometbft/cometbft/types"
-	"github.com/cosmos/cosmos-sdk/types/tx"
-	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
-
-	sdkcodec "github.com/cosmos/cosmos-sdk/codec"
+	"github.com/cosmos/cosmos-sdk/codec"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
-	crypto "github.com/cosmos/cosmos-sdk/crypto/types"
-	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
+	"github.com/cosmos/cosmos-sdk/std"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	disttypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
-
-	"github.com/neutron-org/neutron/v6/app"
 )
 
 func main() {
@@ -29,7 +27,7 @@ func main() {
 	signal.Notify(interrupt, os.Interrupt)
 
 	// Connect to CometBFT WebSocket
-	client, err := rpchttp.New("tcp://localhost:26657", "/websocket")
+	client, err := rpchttp.New("https://rpc.neutron.pfc.zone:443", "/websocket")
 	if err != nil {
 		log.Fatalf("RPC client error: %v", err)
 	}
@@ -49,16 +47,20 @@ func main() {
 
 	// Set up Neutron-aware decoder
 	ir := codectypes.NewInterfaceRegistry()
-	tx.RegisterInterfaces(ir)
+	std.RegisterLegacyAminoCodec(codec.NewLegacyAmino())
+	std.RegisterInterfaces(ir)
+	txtypes.RegisterInterfaces(ir)
 	authtypes.RegisterInterfaces(ir)
 
 	disttypes.RegisterInterfaces(ir)
 	banktypes.RegisterInterfaces(ir)
 	stakingtypes.RegisterInterfaces(ir)
 
-	app.ModuleBasics.RegisterInterfaces(ir)
+	//app.ModuleBasics.RegisterInterfaces(ir)
 
-	txConfig := authtx.NewTxConfig(sdkcodec.NewProtoCodec(ir), authtx.DefaultSignModes)
+	//txConfig := authtx.NewTxConfig(sdkcodec.NewProtoCodec(ir), authtx.DefaultSignModes)
+
+	marshaler := codec.NewProtoCodec(ir)
 
 	// Main loop
 	for {
@@ -76,17 +78,54 @@ func main() {
 			fmt.Printf("Block #%d (%d txs)\n", block.Height, len(block.Txs))
 
 			for i, rawTx := range block.Txs {
-				fmt.Printf("Tx %d len: %d, prefix: %x\n", i, len(rawTx), rawTx[:5])
-				tx, err := txConfig.TxDecoder()(rawTx)
+				/*
+					fmt.Printf("Tx %d len: %d, prefix: %x\n", i, len(rawTx), rawTx[0:15])
+					tx, err := txConfig.TxDecoder()(rawTx)
+					if err != nil {
+						log.Printf("Failed to decode tx %d: %v", i, err)
+						//					continue
+					}
+				*/
+				var raw txtypes.TxRaw
+				err = marshaler.Unmarshal(rawTx, &raw)
 				if err != nil {
-					log.Printf("Failed to decode tx %d: %v", i, err)
+
+					if i == 0 {
+						zw, err := zstd.Decompress(nil, rawTx)
+						if err != nil {
+							log.Printf("zstd err %v", err)
+							continue
+						}
+						var extCommit abci.ExtendedCommitInfo
+						err = extCommit.Unmarshal(zw)
+
+						if err != nil {
+							log.Printf("Failed to decode voteinfo (marshall) %d: %v", i, err)
+							continue
+						}
+
+						log.Printf("VoteInfo %d# %d", i, len(extCommit.Votes))
+						continue
+
+					}
+					log.Printf("Failed to decode tx (marshall) %d: %v", i, err)
 					continue
 				}
-
-				fmt.Printf("Tx %d:\n", i)
-				for j, msg := range tx.GetMsgs() {
-					fmt.Printf("  Msg %d: %s (%T)\n", j, msg.String(), msg)
+				var body txtypes.TxBody
+				err = body.Unmarshal(raw.GetBodyBytes())
+				if err != nil {
+					log.Printf("Failed to decode body (marshall) %d: %v", i, err)
+					continue
 				}
+				fmt.Printf("Tx %d - %d:%s\n", i, len(body.Messages), body.Memo)
+				for j, msg := range body.Messages {
+					fmt.Printf("  Msg %d: %s (%T)\n", j, msg.TypeUrl, msg)
+				}
+				/*
+					for j, msg := range tx.GetMsgs() {
+						fmt.Printf("  Msg %d: %s (%T)\n", j, body.Messages[j].TypeUrl, msg)
+					}
+				*/
 			}
 		}
 	}
