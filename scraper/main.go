@@ -27,7 +27,7 @@ func main() {
 	signal.Notify(interrupt, os.Interrupt)
 
 	// Connect to CometBFT WebSocket
-	client, err := rpchttp.New("https://rpc.neutron.pfc.zone:443", "/websocket")
+	client, err := rpchttp.New("http://localhost:26657", "/websocket")
 	if err != nil {
 		log.Fatalf("RPC client error: %v", err)
 	}
@@ -45,7 +45,6 @@ func main() {
 	}
 	defer client.UnsubscribeAll(context.Background(), sub)
 
-	// Set up Neutron-aware decoder
 	ir := codectypes.NewInterfaceRegistry()
 	std.RegisterLegacyAminoCodec(codec.NewLegacyAmino())
 	std.RegisterInterfaces(ir)
@@ -56,8 +55,9 @@ func main() {
 	banktypes.RegisterInterfaces(ir)
 	stakingtypes.RegisterInterfaces(ir)
 
+	// Set up Neutron-aware decoder
+	// as-is this will just leave the txs as 'any', so you can decode them later
 	//app.ModuleBasics.RegisterInterfaces(ir)
-
 	//txConfig := authtx.NewTxConfig(sdkcodec.NewProtoCodec(ir), authtx.DefaultSignModes)
 
 	marshaler := codec.NewProtoCodec(ir)
@@ -75,11 +75,10 @@ func main() {
 			}
 
 			block := blkEvt.Block
-			fmt.Printf("Block #%d (%d txs)\n", block.Height, len(block.Txs))
 
 			for i, rawTx := range block.Txs {
 				/*
-					fmt.Printf("Tx %d len: %d, prefix: %x\n", i, len(rawTx), rawTx[0:15])
+
 					tx, err := txConfig.TxDecoder()(rawTx)
 					if err != nil {
 						log.Printf("Failed to decode tx %d: %v", i, err)
@@ -89,28 +88,30 @@ func main() {
 				var raw txtypes.TxRaw
 				err = marshaler.Unmarshal(rawTx, &raw)
 				if err != nil {
-
 					if i == 0 {
 						zw, err := zstd.Decompress(nil, rawTx)
 						if err != nil {
-							log.Printf("zstd err %v", err)
+							log.Printf("Block #%d: zstd err %v", block.Height, err)
 							continue
 						}
+
 						var extCommit abci.ExtendedCommitInfo
 						err = extCommit.Unmarshal(zw)
 
 						if err != nil {
-							log.Printf("Failed to decode voteinfo (marshall) %d: %v", i, err)
+							log.Printf("Block #%d: Failed to decode voteinfo (marshall) %d: %v", block.Height, i, err)
 							continue
 						}
 
-						log.Printf("VoteInfo %d# %d", i, len(extCommit.Votes))
+						fmt.Printf("Block* #%d (%d txs) - votes (%d)\n", block.Height, len(block.Txs)-1, len(extCommit.Votes))
 						continue
 
 					}
-					log.Printf("Failed to decode tx (marshall) %d: %v", i, err)
+					log.Printf("Block #%d Failed to decode tx (marshall) %d: %v", block.Height, i, err)
 					continue
 				}
+				fmt.Printf("Block  #%d (%d txs)\n", block.Height, len(block.Txs))
+
 				var body txtypes.TxBody
 				err = body.Unmarshal(raw.GetBodyBytes())
 				if err != nil {
@@ -126,6 +127,9 @@ func main() {
 						fmt.Printf("  Msg %d: %s (%T)\n", j, body.Messages[j].TypeUrl, msg)
 					}
 				*/
+			}
+			if len(block.Txs) == 0 {
+				fmt.Printf("Block  #%d\n", block.Height)
 			}
 		}
 	}
